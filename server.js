@@ -24,6 +24,7 @@ function newGame() {
     buzz: null,              // {id,name,at,until} pendant la phase answering
     pending: null,           // dernier buzz pas encore jugé {id,name}
     video: null,             // {id,start,nonce}
+    pos: null,               // position de lecture envoyée par l'écran {t,playing,dur,nonce,at}
     playing: false,
     revealStart: null,
     ranking: null,
@@ -62,6 +63,7 @@ function commonState() {
     pending: game.pending,
     video: game.video,
     playing: game.playing,
+    pos: game.pos,
     revealStart: game.revealStart,
     revealStep: REVEAL_STEP_MS,
     frozen: game.frozen,
@@ -89,8 +91,9 @@ function broadcast() {
   }
 }
 
-function sendEvent(name, data) {
+function sendEvent(name, data, role) {
   for (const c of clients) {
+    if (role && c.role !== role) continue;
     try { c.res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`); } catch (e) {}
   }
 }
@@ -335,10 +338,17 @@ function handleAction(a) {
       sendEvent('seek', { delta: d });
       return { ok: true };
     }
+    case 'pos': { // position de la vidéo sur la télé, pour l'aperçu en avance du maître
+      if (!game.video || a.nonce !== game.video.nonce || !(a.t >= 0)) return { ok: true };
+      game.pos = { t: Number(a.t), playing: !!a.playing, dur: Number(a.dur) || 0, nonce: a.nonce, at: now };
+      sendEvent('pos', game.pos, 'master');
+      return { ok: true };
+    }
     case 'video': {
       const v = parseYouTube(a.url);
       if (!v) return { error: 'Lien YouTube non reconnu' };
       game.video = { ...v, nonce: now };
+      game.pos = null;
       game.playing = false;
       break;
     }
