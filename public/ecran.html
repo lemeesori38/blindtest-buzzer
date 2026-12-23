@@ -63,7 +63,7 @@ function sync() {
     loadedNonce = s.video.nonce; videoError = false; wasPlaying = false;
     yt.cueVideoById({ videoId: s.video.id, startSeconds: s.video.start || 0 });
   }
-  if (!s.video) return;
+  if (!s.video) { if (loadedNonce) { loadedNonce = null; yt.stopVideo(); } return; } // « Tout effacer » coupe la vidéo
   const st = yt.getPlayerState ? yt.getPlayerState() : -1;
   // Vidéo terminée : on ne la relance pas en boucle, seulement sur une nouvelle lecture
   const replay = !wasPlaying || st !== YT.PlayerState.ENDED;
