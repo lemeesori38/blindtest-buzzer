@@ -58,6 +58,11 @@
   </div>
 
   <div class="card" id="live">
+    <div class="pvrow">
+      <button id="pvBtn">👁 Voir la vidéo en avance</button>
+      <button id="pvLess" aria-label="Moins d'avance">−</button><b id="pvLead"></b><button id="pvMore" aria-label="Plus d'avance">+</button>
+    </div>
+    <div id="pvBox" style="display:none"><div id="pv"></div><div id="pvMsg"></div></div>
     <div id="buzzBox"></div>
     <div id="verdict" style="margin-top:10px"></div>
     <div id="hist" style="margin-top:10px"></div>
@@ -145,6 +150,7 @@ BT.connect('master', pid, render, {
   buzz: d => { BT.beep(990, .2); if (BT.state && BT.state.you && d.id === pid && navigator.vibrate) navigator.vibrate([200, 80, 200]); },
   pings: d => { pings = d; updatePings(); },
   verdict: d => BT.pointToast(d),
+  pos: d => { if (BT.state) { BT.state.pos = d; pvSync(); } },
 });
 function updatePings() {
   document.querySelectorAll('[data-pg]').forEach(el => { el.innerHTML = BT.pingHtml(pings[el.dataset.pg]); });
@@ -173,6 +179,78 @@ function renderMe(s) {
   b.style.background = ok && t ? t.color : '';
   b.style.color = ok && t ? '#120f1f' : '';
 }
+// ---------- Aperçu en avance sur la télé (10 à 20 s) ----------
+const PV = { on: false, p: null, ready: false, nonce: null, lead: 15, seekAt: 0, wantAt: 0, rate: 1, error: false };
+try { const l = +localStorage.getItem('bt_lead'); if (l >= 10 && l <= 20) PV.lead = l; } catch (e) {}
+function pvLead(d) {
+  PV.lead = Math.min(20, Math.max(10, PV.lead + d)); PV.seekAt = 0;
+  try { localStorage.setItem('bt_lead', PV.lead); } catch (e) {}
+  $('pvLead').textContent = `+${PV.lead} s`; $('pvLess').disabled = PV.lead <= 10; $('pvMore').disabled = PV.lead >= 20;
+}
+pvLead(0);
+$('pvLess').onclick = () => pvLead(-1);
+$('pvMore').onclick = () => pvLead(1);
+$('pvBtn').onclick = () => {
+  PV.on = !PV.on;
+  $('pvBox').style.display = PV.on ? 'block' : 'none';
+  $('pvBtn').textContent = PV.on ? '🙈 Masquer la vidéo' : '👁 Voir la vidéo en avance';
+  $('pvBtn').className = PV.on ? 'b-gold' : '';
+  if (!PV.on) { if (PV.ready) PV.p.stopVideo(); PV.nonce = null; return; }
+  if (!PV.p && !window.onYouTubeIframeAPIReady) { // YouTube n'est chargé que si on s'en sert
+    window.onYouTubeIframeAPIReady = () => {
+      PV.p = new YT.Player('pv', {
+        width: '100%', height: '100%',
+        playerVars: { rel: 0, playsinline: 1, controls: 0, disablekb: 1, fs: 0, mute: 1 },
+        events: { onReady: () => { PV.ready = true; PV.p.mute(); pvSync(); }, onError: () => { PV.error = true; } },
+      });
+    };
+    const sc = document.createElement('script'); sc.src = 'https://www.youtube.com/iframe_api';
+    sc.onerror = () => { window.onYouTubeIframeAPIReady = null; sc.remove(); $('pvMsg').textContent = '⚠️ YouTube ne répond pas. Masque puis rouvre la vidéo.'; };
+    document.head.appendChild(sc);
+  }
+  pvSync();
+};
+function pvRate(r) { if (PV.rate !== r) { PV.rate = r; PV.p.setPlaybackRate(r); } }
+function pvSync() {
+  const s = BT.state;
+  if (!PV.on || !s) return;
+  const say = m => { if ($('pvMsg').textContent !== m) $('pvMsg').textContent = m; };
+  if (!s.video) { if (PV.nonce) { PV.nonce = null; PV.p.stopVideo(); } return say('Envoie d\'abord une vidéo sur l\'écran.'); }
+  if (!PV.ready) return $('pvMsg').textContent.startsWith('⚠️') ? 0 : say('Chargement…');
+  const pos = s.pos && s.pos.nonce === s.video.nonce ? s.pos : null;
+  const now = BT.now(), age = pos ? (now - pos.at) / 1000 : 0;
+  const lost = pos && pos.playing && age > 8; // la télé ne donne plus de nouvelles
+  let target = (pos ? pos.t + (pos.playing ? Math.min(age, 8) : 0) : s.video.start) + PV.lead;
+  const end = pos && pos.dur > 1 && target >= pos.dur - 1;
+  if (end) target = pos.dur - 1;
+  const play = !!pos && pos.playing && !lost && !end;
+  if (PV.nonce !== s.video.nonce) {
+    PV.nonce = s.video.nonce; PV.error = false; PV.rate = 1; PV.seekAt = Date.now();
+    PV.p.mute(); PV.p.loadVideoById({ videoId: s.video.id, startSeconds: target });
+    return;
+  }
+  const st = PV.p.getPlayerState(), drift = (PV.p.getCurrentTime() || 0) - target, canSeek = Date.now() - PV.seekAt > 2500;
+  const seek = t => { PV.seekAt = Date.now(); pvRate(1); PV.p.seekTo(t, true); };
+  if (play) {
+    if (st === 1) {
+      PV.wantAt = 0;
+      if (Math.abs(drift) > 1.5) { if (canSeek) seek(target + .4); }
+      else if (Math.abs(drift) > .4) pvRate(drift > 0 ? .75 : 1.25); // petit écart : rattrapage en douceur
+      else if (Math.abs(drift) < .15) pvRate(1);
+    } else {
+      PV.wantAt = PV.wantAt || Date.now();
+      if (st !== 3) PV.p.playVideo();
+    }
+  } else {
+    PV.wantAt = 0;
+    if (st === 1) PV.p.pauseVideo();
+    if (st === 2 && Math.abs(drift) > .5 && canSeek) seek(target);
+  }
+  const blocked = PV.wantAt && Date.now() - PV.wantAt > 4000; // lecture automatique refusée par le téléphone
+  $('pvBox').classList.toggle('tap', !!blocked);
+  say(PV.error ? '⚠️ YouTube refuse de lire cette vidéo ici.' : blocked ? '👆 Touche la vidéo pour la lancer.' : !pos ? 'En attente de la télé…' : lost ? '⚠️ La télé ne répond plus.' : end ? '🏁 Fin de la vidéo atteinte.' : `🔇 ${PV.lead} s d'avance sur la télé${play ? '' : ' — en pause'}`);
+}
+setInterval(pvSync, 300);
 BT.keepAwake();
 document.addEventListener('click', () => BT.keepAwake(), { once: true });
 
