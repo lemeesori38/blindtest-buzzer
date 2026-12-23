@@ -1,7 +1,7 @@
 <!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
 <title>Maître du jeu</title><link rel="stylesheet" href="/style.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script></head>
-<body><span id="net" class="net"></span>
+<body><span id="net" class="net"></span><span id="pingbox" class="pingbox"></span>
 <div class="wrap">
   <h1>🎩 Maître du jeu</h1>
   <div class="phase" id="phase"></div>
@@ -16,6 +16,11 @@
   <div class="card">
     <b>Joueurs (<span id="nb">0</span>)</b>
     <div id="players" style="margin-top:8px"></div>
+    <div id="meJoin" style="display:flex;gap:8px;margin-top:10px">
+      <input id="meName" maxlength="20" placeholder="Ton pseudo pour jouer aussi" autocomplete="off">
+      <button id="meGo" class="b-acc" style="white-space:nowrap">🎮 Jouer</button>
+    </div>
+    <div id="meInfo" class="muted" style="font-size:.85rem;margin-top:8px;display:none"></div>
   </div>
 
   <div class="card">
@@ -57,8 +62,8 @@
     <div id="verdict" style="margin-top:10px"></div>
     <div id="hist" style="margin-top:10px"></div>
     <button id="next" class="b-acc full" style="margin-top:10px;font-size:1.2rem">🎶 Nouvel extrait — ouvrir les buzzers</button>
-    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:8px">
-      <button data-seek="-60">⏪ -60s</button><button data-seek="-15">◀ -15s</button><button data-seek="15">+15s ▶</button><button data-seek="60">+60s ⏩</button>
+    <div id="seekRow" style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:8px">
+      <button data-seek="-60">⏪ -60</button><button data-seek="-15">◀ -15</button><button id="myBuzz" class="mybuzz" disabled>BUZZ</button><button data-seek="15">+15 ▶</button><button data-seek="60">+60 ⏩</button>
     </div>
     <button id="freeze" class="full" style="margin-top:8px">⏸ Bloquer les buzzers — pause</button>
   </div>
@@ -116,7 +121,58 @@ $('end').onclick = () => confirm('Terminer la partie et afficher le classement ?
 $('reset').onclick = () => confirm('Remettre les points à zéro et rejouer ?') && act({ type: 'reset' });
 $('wipe').onclick = () => confirm('Effacer joueurs et points ?') && act({ type: 'wipe' });
 
-BT.connect('master', '', render, { buzz: () => BT.beep(990, .2) });
+// Le maître peut aussi jouer : même identifiant que la page joueur sur ce téléphone
+const pid = BT.pid();
+try { $('meName').value = localStorage.getItem('bt_name') || ''; } catch (e) {}
+$('meGo').onclick = async () => {
+  const name = $('meName').value.trim();
+  if (!name) return $('meName').focus();
+  const r = await BT.act({ type: 'join', pid, name });
+  if (r.error) return alert(r.error);
+  try { localStorage.setItem('bt_name', name); } catch (e) {}
+};
+$('meName').addEventListener('keydown', e => { if (e.key === 'Enter') $('meGo').click(); });
+$('myBuzz').onpointerdown = async () => {
+  if ($('myBuzz').disabled) return;
+  $('myBuzz').disabled = true;
+  if (navigator.vibrate) navigator.vibrate(80);
+  const r = await BT.act({ type: 'buzz', pid });
+  if (r.error && r.error !== 'Buzzers fermés') alert(r.error);
+};
+let pings = {};
+BT.startPing(pid, $('pingbox'));
+BT.connect('master', pid, render, {
+  buzz: d => { BT.beep(990, .2); if (BT.state && BT.state.you && d.id === pid && navigator.vibrate) navigator.vibrate([200, 80, 200]); },
+  pings: d => { pings = d; updatePings(); },
+  verdict: d => BT.pointToast(d),
+});
+function updatePings() {
+  document.querySelectorAll('[data-pg]').forEach(el => { el.innerHTML = BT.pingHtml(pings[el.dataset.pg]); });
+}
+function renderMe(s) {
+  const me = s.players.find(p => p.id === pid);
+  $('meJoin').style.display = me ? 'none' : 'flex';
+  $('meInfo').style.display = me ? 'block' : 'none';
+  if (me) {
+    const t = BT.teamOf(s, me.team);
+    BT.html($('meInfo'), `🎮 Tu joues aussi sous le nom <b style="color:var(--txt)">${BT.esc(me.name)}</b>` +
+      (s.teams && s.teams.length ? (t ? ` — équipe <b style="color:${t.color}">${BT.esc(t.name)}</b>` : ' — <b style="color:var(--acc2)">choisis ton équipe dans la liste ci-dessus</b>') : '') +
+      `. Ton buzzer est entre ◀ -15 et +15 ▶.`);
+  }
+  const b = $('myBuzz');
+  b.style.display = me ? '' : 'none';
+  $('seekRow').style.gridTemplateColumns = me ? '1fr 1fr 1.2fr 1fr 1fr' : 'repeat(4,1fr)';
+  if (!me) return;
+  const cd = me.cooldownUntil - BT.gameNow(s);
+  const noTeam = s.teams && s.teams.length && me.team == null;
+  const ok = s.phase === 'open' && !s.frozen && cd <= 0 && !noTeam;
+  b.disabled = !ok;
+  b.textContent = s.phase === 'answering' && s.buzz && s.buzz.id === pid ? '🎤 À toi'
+    : s.phase === 'open' && !s.frozen && cd > 0 ? `⏳ ${Math.ceil(cd / 1000)}s` : 'BUZZ';
+  const t = BT.teamOf(s, me.team);
+  b.style.background = ok && t ? t.color : '';
+  b.style.color = ok && t ? '#120f1f' : '';
+}
 BT.keepAwake();
 document.addEventListener('click', () => BT.keepAwake(), { once: true });
 
@@ -129,11 +185,13 @@ function render() {
   fb.className = 'full' + (s.frozen ? ' b-gold' : '');
   $('lobby').style.display = s.phase === 'lobby' ? 'block' : 'none';
   $('nb').textContent = s.players.length;
+  renderMe(s);
+  for (const p of s.players) if (p.ping != null && pings[p.id] == null) pings[p.id] = p.ping;
   const teams = s.teams || [];
   const pk = JSON.stringify([s.players.map(p => [p.id, p.name, p.connected, p.team]), teams]);
   if (pk !== plKey) {
     plKey = pk;
-    const pill = p => `<span class="pill ${p.connected ? '' : 'off'}">${BT.esc(p.name)}` +
+    const pill = p => `<span class="pill ${p.connected ? '' : 'off'}">${BT.esc(p.name)}${p.id === pid ? ' <small>(moi)</small>' : ''}<span data-pg="${p.id}"></span>` +
       (teams.length ? ` <select data-mv="${p.id}" style="width:auto;padding:2px;font-size:.8rem;border-radius:6px;background:#0d0b17;color:var(--txt)"><option value="">—</option>${teams.map(t => `<option value="${t.id}" ${p.team === t.id ? 'selected' : ''}>${BT.esc(t.name)}</option>`).join('')}</select>` : '') +
       ` <a href="#" data-k="${p.id}" style="color:var(--ko);text-decoration:none">✕</a></span>`;
     if (!s.players.length) $('players').innerHTML = '<span class="muted">Personne pour l\'instant</span>';
@@ -143,6 +201,7 @@ function render() {
       const none = s.players.filter(p => p.team == null);
       $('players').innerHTML = groups.join('') + (none.length ? `<div class="tgroup" style="border-color:#666"><div class="tt muted">Sans équipe</div>${none.map(pill).join('')}</div>` : '');
     }
+    updatePings();
   }
   document.querySelectorAll('[data-tc]').forEach(b => b.classList.toggle('on', +b.dataset.tc === (s.settings.teams || 0)));
   document.querySelectorAll('[data-ta]').forEach(b => b.classList.toggle('on', b.dataset.ta === s.settings.assign));
@@ -194,10 +253,10 @@ function render() {
   if (s.phase === 'answering' && s.buzz) {
     const left = Math.max(0, Math.ceil((s.buzz.until - BT.gameNow(s)) / 1000));
     const bt = BT.teamOf(s, s.buzz.team);
-    box.innerHTML = `<div class="answer"${bt ? ` style="background:${bt.color}"` : ''}>${bt ? `<div><b>Équipe ${BT.esc(bt.name)}</b></div>` : ''}<div class="who">${BT.esc(s.buzz.name)}</div><div class="count">${left}</div></div>`;
+    BT.html(box, `<div class="answer"${bt ? ` style="background:${bt.color}"` : ''}>${bt ? `<div><b>Équipe ${BT.esc(bt.name)}</b></div>` : ''}<div class="who">${BT.esc(s.buzz.name)}</div><div class="count">${left}</div></div>`);
   } else if (s.pending) {
-    box.innerHTML = `<div class="answer" style="opacity:.8"><div>Temps écoulé pour</div><div class="who">${BT.esc(s.pending.name)}</div><div>Bonne réponse ?</div></div>`;
-  } else box.innerHTML = '';
+    BT.html(box, `<div class="answer" style="opacity:.8"><div>Temps écoulé pour</div><div class="who">${BT.esc(s.pending.name)}</div><div>Bonne réponse ?</div></div>`);
+  } else BT.html(box, '');
   $('live').style.display = s.phase === 'ended' ? 'none' : 'block';
   $('reveal').style.display = s.phase === 'ended' ? 'block' : 'none';
 }
