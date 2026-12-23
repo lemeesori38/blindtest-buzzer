@@ -7,21 +7,32 @@ const BT = {
   gameNow(s) { s = s || this.state; return s && s.frozen && s.pausedAt ? s.pausedAt : this.now(); },
   connect(role, pid, onState, onEvent = {}) {
     const qs = new URLSearchParams({ role, pid: pid || '' });
-    const es = new EventSource('/events?' + qs);
-    es.onmessage = e => {
+    let es, last = 0;
+    const open = () => {
+      if (es) es.close();
+      last = Date.now();
+      es = new EventSource('/events?' + qs);
+      es.onmessage = e => {
+      last = Date.now();
       const s = JSON.parse(e.data);
       this.offset = s.serverNow - Date.now();
       this.state = s;
       onState(s);
       setStatus(true);
+      };
+      es.addEventListener('pings', () => { last = Date.now(); });
+      for (const [name, fn] of Object.entries(onEvent)) es.addEventListener(name, e => fn(JSON.parse(e.data)));
+      es.onerror = () => setStatus(false);
     };
-    for (const [name, fn] of Object.entries(onEvent)) es.addEventListener(name, e => fn(JSON.parse(e.data)));
-    es.onerror = () => setStatus(false);
+    open();
+    // Téléphone sorti de veille ou réseau changé : on rouvre une connexion restée muette
+    const check = () => { if (!document.hidden && Date.now() - last > 14000) { setStatus(false); open(); } };
+    setInterval(check, 3000);
+    document.addEventListener('visibilitychange', check);
     function setStatus(ok) {
       const el = document.getElementById('net');
       if (el) { el.textContent = ok ? '● connecté' : '● reconnexion…'; el.className = ok ? 'net ok' : 'net ko'; }
     }
-    return es;
   },
   async act(data) {
     try {
@@ -38,7 +49,13 @@ const BT = {
     }
     return id;
   },
+  // N'écrit dans la page que si le contenu a changé
+  html(el, h) { if (el._h !== h) { el._h = h; el.innerHTML = h; } },
   async keepAwake() {
+    if (!this.awake) { // le système libère le verrou quand on quitte la page : on le reprend au retour
+      this.awake = true;
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) this.keepAwake(); });
+    }
     try { if ('wakeLock' in navigator) await navigator.wakeLock.request('screen'); } catch (e) {}
   },
   beep(freq = 880, dur = 0.25) {
@@ -53,11 +70,42 @@ const BT = {
     } catch (e) {}
   },
   esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); },
-  // Classement révélé un par un, puis podium (synchronisé sur tous les écrans).
-  // Le DOM n'est modifié qu'au changement d'étape, pour que les animations ne rejouent pas.
+  // Latence : un petit aller-retour toutes les 5 s, affiché en ms
+  pingColor(ms) { return ms == null ? 'var(--muted)' : ms < 80 ? 'var(--ok)' : ms < 200 ? 'var(--acc2)' : 'var(--ko)'; },
+  pingHtml(ms) { return ms == null ? '' : `<span class="ping" style="color:${this.pingColor(ms)}">📶 ${ms} ms</span>`; },
+  startPing(pid, el) {
+    let last = -1;
+    const tick = async () => {
+      if (document.hidden) return;
+      const t0 = performance.now();
+      try {
+        await fetch(`/ping?pid=${encodeURIComponent(pid)}&ms=${last}&t=${Date.now()}`, { cache: 'no-store' });
+        last = Math.round(performance.now() - t0);
+        if (el) { el.innerHTML = this.pingHtml(last); el.title = 'Temps aller-retour entre ton téléphone et le serveur'; }
+      } catch (e) { if (el) el.innerHTML = '<span class="ping" style="color:var(--ko)">📶 —</span>'; }
+    };
+    tick(); setTimeout(tick, 1000); setInterval(tick, 5000);
+  },
+  // Petite animation « X a gagné un point »
+  pointToast(d, big) {
+    if (!d || !d.ok || !d.name) return;
+    const s = this.state || {};
+    const t = this.teamOf(s, d.team);
+    const what = (d.parts || []).length === 2 ? ' (titre + artiste)' : (d.parts || [])[0] === 'title' ? ' (titre)' : (d.parts || [])[0] === 'artist' ? " (l'artiste)" : '';
+    const el = document.createElement('div');
+    el.className = 'ptoast' + (big ? ' big' : '');
+    if (t) el.style.borderColor = t.color;
+    el.innerHTML = `<div class="pt-star">⭐</div><div><div class="pt-name">${this.esc(d.name)}${t ? ` <span class="pt-team" style="background:${t.color}">${this.esc(t.name)}</span>` : ''}</div>` +
+      `<div class="pt-txt">a gagné ${d.pts > 1 ? d.pts + ' points' : 'un point'}${what} !</div></div><div class="pt-plus">+${d.pts || 1}</div>`;
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 3200);
+  },
   teamOf(s, t) { return t == null || !s.teams ? null : s.teams[t] || null; },
   teamTag(s, t) { const x = this.teamOf(s, t); return x ? `<span class="tdot" style="background:${x.color}"></span>` : ''; },
+  // Classement révélé un par un, puis podium (synchronisé sur tous les écrans).
+  // Le DOM n'est modifié qu'au changement d'étape, pour que les animations ne rejouent pas.
   renderReveal(el, s) {
+    if (el.dataset.game !== String(s.revealStart)) { el.dataset.game = s.revealStart; el.dataset.stage = ''; }
     const teamMode = !!s.teamRanking;
     const list = s.teamRanking || s.ranking || [];
     const dot = p => p.color ? `<span class="tdot" style="background:${p.color}"></span>` : '';
