@@ -17,7 +17,7 @@
       <div class="count" id="count"></div>
     </div>
     <div class="overlay" id="ended" style="justify-content:flex-start;padding:30px;overflow:auto"><div id="reveal" style="width:100%;max-width:800px"></div></div>
-    <div class="overlay" id="novideo" style="background:transparent"><p class="muted" style="font-size:1.4rem">En attente de la vidéo du maître du jeu…</p></div>
+    <div class="overlay" id="novideo" style="background:transparent"><p class="muted" id="vmsg" style="font-size:1.4rem">En attente de la vidéo du maître du jeu…</p></div>
   </div>
   <div class="side">
     <div class="card" style="text-align:center">
@@ -39,12 +39,12 @@ const joinUrl = location.origin + '/joueur';
 $('joinUrl').textContent = joinUrl;
 try { new QRCode($('qr'), { text: joinUrl, width: 200, height: 200 }); } catch (e) {}
 
-let yt = null, ytReady = false, activated = false, loadedNonce = null;
+let yt = null, ytReady = false, activated = false, loadedNonce = null, wasPlaying = false, videoError = false;
 function onYouTubeIframeAPIReady() {
   yt = new YT.Player('yt', {
     width: '100%', height: '100%',
     playerVars: { rel: 0, modestbranding: 1, playsinline: 1, controls: 0, disablekb: 1 },
-    events: { onReady: () => { ytReady = true; sync(); } },
+    events: { onReady: () => { ytReady = true; sync(); }, onError: () => { videoError = true; render(); } },
   });
 }
 $('startBtn').onclick = () => {
@@ -54,18 +54,21 @@ $('startBtn').onclick = () => {
   sync();
 };
 
-$('freeze').onclick = () => BT.act({ type: 'freeze' });
-document.addEventListener('keydown', e => { if (e.code === 'Space' && activated) { e.preventDefault(); BT.act({ type: 'freeze' }); } });
+$('freeze').onclick = () => { $('freeze').blur(); BT.act({ type: 'freeze' }); };
+document.addEventListener('keydown', e => { if (e.code === 'Space' && activated) { e.preventDefault(); if (e.repeat) return; BT.act({ type: 'freeze' }); } });
 
 function sync() {
   const s = BT.state; if (!s || !ytReady || !activated) return;
   if (s.video && s.video.nonce !== loadedNonce) {
-    loadedNonce = s.video.nonce;
+    loadedNonce = s.video.nonce; videoError = false; wasPlaying = false;
     yt.cueVideoById({ videoId: s.video.id, startSeconds: s.video.start || 0 });
   }
   if (!s.video) return;
   const st = yt.getPlayerState ? yt.getPlayerState() : -1;
-  if (s.playing && st !== YT.PlayerState.PLAYING && st !== YT.PlayerState.BUFFERING) yt.playVideo();
+  // Vidéo terminée : on ne la relance pas en boucle, seulement sur une nouvelle lecture
+  const replay = !wasPlaying || st !== YT.PlayerState.ENDED;
+  wasPlaying = s.playing;
+  if (s.playing && replay && st !== YT.PlayerState.PLAYING && st !== YT.PlayerState.BUFFERING) yt.playVideo();
   if (!s.playing && st === YT.PlayerState.PLAYING) yt.pauseVideo();
 }
 
@@ -74,6 +77,7 @@ BT.connect('screen', '', s => { sync(); render(); }, {
   buzz: () => { BT.beep(990, .35); },
   seek: d => { if (ytReady && yt.getCurrentTime) yt.seekTo(Math.max(0, yt.getCurrentTime() + d.delta), true); },
   verdict: d => {
+    BT.pointToast(d, true);
     if (d.ok) { BT.beep(1320, .15); if (!d.partial) setTimeout(() => BT.beep(1760, .25), 150); }
     else BT.beep(180, .5);
     const p = document.querySelector('.player'); p.classList.remove('flash-ok', 'flash-ko'); void p.offsetWidth;
@@ -91,13 +95,15 @@ function render() {
   const pill = p => { const cd = Math.ceil((p.cooldownUntil - gnow) / 1000);
     return `<span class="pill ${p.connected ? '' : 'off'}">${BT.esc(p.name)}${cd > 0 && s.phase !== 'lobby' ? ` ⏳${cd}s` : ''}</span>`; };
   const teams = s.teams || [];
-  if (!s.players.length) $('players').innerHTML = '<span class="muted">Personne pour l\'instant</span>';
-  else if (!teams.length) $('players').innerHTML = s.players.map(pill).join('');
+  let list;
+  if (!s.players.length) list = '<span class="muted">Personne pour l\'instant</span>';
+  else if (!teams.length) list = s.players.map(pill).join('');
   else {
     const none = s.players.filter(p => p.team == null);
-    $('players').innerHTML = teams.map(t => `<div class="tgroup" style="border-color:${t.color}"><div class="tt" style="color:${t.color}">${BT.esc(t.name)}</div>${s.players.filter(p => p.team === t.id).map(pill).join('') || '<span class="muted" style="font-size:.85rem">vide</span>'}</div>`).join('')
+    list = teams.map(t => `<div class="tgroup" style="border-color:${t.color}"><div class="tt" style="color:${t.color}">${BT.esc(t.name)}</div>${s.players.filter(p => p.team === t.id).map(pill).join('') || '<span class="muted" style="font-size:.85rem">vide</span>'}</div>`).join('')
       + (none.length ? `<div class="tgroup" style="border-color:#666"><div class="tt muted">Sans équipe</div>${none.map(pill).join('')}</div>` : '');
   }
+  BT.html($('players'), list);
   const ans = s.phase === 'answering' && s.buzz;
   $('answer').classList.toggle('on', !!ans);
   if (ans) {
@@ -108,23 +114,24 @@ function render() {
     $('count').textContent = s.frozen ? '⏸' : Math.max(0, Math.ceil((s.buzz.until - gnow) / 1000));
   }
   const mode = (s.settings && s.settings.mode) || 1;
-  const fk = Object.entries(s.found || {});
   $('foundCard').style.display = mode === 2 && s.phase !== 'ended' && s.phase !== 'lobby' ? '' : 'none';
   if (mode === 2) {
     const f = s.found || {};
-    $('foundCard').innerHTML = `<div>🎵 Titre : ${f.title ? `<b style="color:var(--ok)">trouvé par ${BT.esc(f.title)}</b>` : '<span class="muted">à trouver</span>'}</div><div style="margin-top:6px">🎤 Artiste : ${f.artist ? `<b style="color:var(--ok)">trouvé par ${BT.esc(f.artist)}</b>` : '<span class="muted">à trouver</span>'}</div>`;
+    BT.html($('foundCard'), `<div>🎵 Titre : ${f.title ? `<b style="color:var(--ok)">trouvé par ${BT.esc(f.title)}</b>` : '<span class="muted">à trouver</span>'}</div><div style="margin-top:6px">🎤 Artiste : ${f.artist ? `<b style="color:var(--ok)">trouvé par ${BT.esc(f.artist)}</b>` : '<span class="muted">à trouver</span>'}</div>`);
   }
   $('ended').classList.toggle('on', s.phase === 'ended');
   if (s.phase === 'ended') BT.renderReveal($('reveal'), s);
-  $('novideo').classList.toggle('on', activated && !s.video);
+  $('novideo').classList.toggle('on', activated && (!s.video || videoError));
+  $('vmsg').textContent = videoError && s.video ? '⚠️ YouTube refuse de lire cette vidéo ici. Le maître du jeu doit en choisir une autre.' : 'En attente de la vidéo du maître du jeu…';
 }
 let lastShown = -1;
 setInterval(() => {
   render();
   const s = BT.state;
   if (s && s.phase === 'ended') {
+    const total = (s.teamRanking || s.ranking || []).length;
     const n = Math.floor((BT.now() - s.revealStart) / s.revealStep) + 1;
-    if (n !== lastShown && n >= 1 && n <= (s.ranking || []).length + 1) { lastShown = n; BT.beep(n > s.ranking.length ? 1320 : 520, .2); }
+    if (n !== lastShown && n >= 1 && n <= total + 1) { lastShown = n; BT.beep(n > total ? 1320 : 520, .2); }
   } else lastShown = -1;
 }, 200);
 setInterval(sync, 1000);
