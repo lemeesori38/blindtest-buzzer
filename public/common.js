@@ -3,8 +3,14 @@ const BT = {
   offset: 0,
   state: null,
   now() { return Date.now() + this.offset; },
-  // Horloge du jeu : figée pendant la pause (pénalités et décompte gelés)
-  gameNow(s) { s = s || this.state; return s && s.frozen && s.pausedAt ? s.pausedAt : this.now(); },
+  // Temps de la vidéo et décompte, prolongés entre deux messages du serveur
+  videoTime(s) { return s.pos.t + (s.pos.run ? Math.max(0, this.now() - s.pos.at) / 1000 : 0); },
+  answerLeft(s) { return s.answer ? Math.max(0, s.answer.left - (s.answer.run ? this.now() - s.serverNow : 0)) : 0; },
+  // Noms raccourcis au plus court (4 lettres minimum) tant qu'ils restent tous différents
+  abbr(names) {
+    for (let n = 4; n < 20; n++) { const a = names.map(x => x.slice(0, n).trim()); if (new Set(a.map(x => x.toLowerCase())).size === names.length) return a; }
+    return names;
+  },
   connect(role, pid, onState, onEvent = {}) {
     const qs = new URLSearchParams({ role, pid: pid || '' });
     let es, last = 0;
@@ -21,6 +27,7 @@ const BT = {
       setStatus(true);
       };
       es.addEventListener('pings', () => { last = Date.now(); });
+      es.addEventListener('pos', e => { if (this.state) this.state.pos = JSON.parse(e.data); });
       for (const [name, fn] of Object.entries(onEvent)) es.addEventListener(name, e => fn(JSON.parse(e.data)));
       es.onerror = () => setStatus(false);
     };
@@ -42,10 +49,10 @@ const BT = {
   },
   pid() {
     let id = null;
-    try { id = localStorage.getItem('bt_pid'); } catch (e) {}
+    try { id = localStorage.getItem('btf_pid'); } catch (e) {}
     if (!id) {
-      id = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
-      try { localStorage.setItem('bt_pid', id); } catch (e) {}
+      id = [...crypto.getRandomValues(new Uint8Array(12))].map(x => x.toString(16).padStart(2, '0')).join('');
+      try { localStorage.setItem('btf_pid', id); } catch (e) {}
     }
     return id;
   },
@@ -91,12 +98,11 @@ const BT = {
     if (!d || !d.ok || !d.name) return;
     const s = this.state || {};
     const t = this.teamOf(s, d.team);
-    const what = (d.parts || []).length === 2 ? ' (titre + artiste)' : (d.parts || [])[0] === 'title' ? ' (titre)' : (d.parts || [])[0] === 'artist' ? " (l'artiste)" : '';
     const el = document.createElement('div');
     el.className = 'ptoast' + (big ? ' big' : '');
     if (t) el.style.borderColor = t.color;
-    el.innerHTML = `<div class="pt-star">⭐</div><div><div class="pt-name">${this.esc(d.name)}${t ? ` <span class="pt-team" style="background:${t.color}">${this.esc(t.name)}</span>` : ''}</div>` +
-      `<div class="pt-txt">a gagné ${d.pts > 1 ? d.pts + ' points' : 'un point'}${what} !</div></div><div class="pt-plus">+${d.pts || 1}</div>`;
+    el.innerHTML = `<div class="pt-star">⭐</div><div><div class="pt-name">${t ? 'Équipe ' : ''}${this.esc(d.name)}</div>` +
+      `<div class="pt-txt">${d.pts > 1 ? `gagne ${d.pts} points !` : d.pts === 1 ? 'gagne un point !' : 'a trouvé !'}</div></div><div class="pt-plus">${d.pts ? '+' + d.pts : ''}</div>`;
     document.body.appendChild(el);
     setTimeout(() => el.remove(), 3200);
   },
@@ -105,7 +111,8 @@ const BT = {
   // Classement révélé un par un, puis podium (synchronisé sur tous les écrans).
   // Le DOM n'est modifié qu'au changement d'étape, pour que les animations ne rejouent pas.
   renderReveal(el, s) {
-    if (el.dataset.game !== String(s.revealStart)) { el.dataset.game = s.revealStart; el.dataset.stage = ''; }
+    const key = s.revealStart + ':' + s.rev; // une correction de score redessine le classement
+    if (el.dataset.game !== key) { el.dataset.game = key; el.dataset.stage = ''; }
     const teamMode = !!s.teamRanking;
     const list = s.teamRanking || s.ranking || [];
     const dot = p => p.color ? `<span class="tdot" style="background:${p.color}"></span>` : '';
@@ -158,8 +165,8 @@ const BT = {
       : '<div class="pod empty"></div>').join('');
     const rest = groups.slice(3).flatMap(g => g.players).map(p => `<li><span class="rk">${p.rank}<sup>e</sup></span><span class="nm">${dot(p)}${this.esc(p.name)}</span><span class="sc">${pts(p.score)}</span></li>`).join('');
     const winners = groups[0].players.map(p => this.esc(p.name)).join(' & ');
-    el.innerHTML = `<div class="rv"><h2 class="rv-title">🏆 Podium</h2><div class="podium">${blocks}</div><div class="champ">Bravo ${teamMode ? (groups[0].players.length > 1 ? 'aux équipes ' : 'à l\'équipe ') : ''}${winners} !</div>${teamMode && s.mvp ? `<div class="mvp">⭐ Meilleur joueur : <b>${s.mvp.names.map(n => this.esc(n)).join(' & ')}</b> (${pts(s.mvp.score)})</div>` : ''}${rest ? `<ol class="others">${rest}</ol>` : ''}</div>`;
-    setTimeout(() => this.confetti(), 1300);
+    el.innerHTML = `<div class="rv"><h2 class="rv-title">🏆 Podium</h2><div class="podium">${blocks}</div><div class="champ">Bravo ${teamMode ? (groups[0].players.length > 1 ? 'aux équipes ' : 'à l\'équipe ') : ''}${winners} !</div>${rest ? `<ol class="others">${rest}</ol>` : ''}</div>`;
+    if (this.now() - s.revealStart < (n + 2) * s.revealStep) setTimeout(() => this.confetti(), 1300);
   },
   // Pluie de confettis + feux d'artifice (canvas plein écran, ~9 s)
   confetti() {
