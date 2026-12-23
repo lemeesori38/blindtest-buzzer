@@ -82,3 +82,25 @@ label input{margin-top:4px}
 .seg{display:grid;gap:6px;margin-top:8px}.seg button{padding:10px 6px;font-size:.9rem}.seg button.on{background:var(--blue)}
 .teambadge{display:inline-block;padding:4px 12px;border-radius:99px;font-weight:800;color:#120f1f;margin-top:6px}
 .overlay .tname{font-size:clamp(1.5rem,4vw,3rem);font-weight:900;padding:4px 22px;border-radius:99px;color:#120f1f;margin-bottom:8px}
+.ping{font-size:.8rem;font-weight:700;font-variant-numeric:tabular-nums}
+.pingbox{position:fixed;top:24px;right:10px;z-index:9}
+.pill .ping{font-size:.72rem;margin-left:4px}
+.mybuzz{background:radial-gradient(circle at 35% 30%,#ff7aa6,var(--acc) 60%,#a3124a);font-weight:900;letter-spacing:.04em}
+.mybuzz:disabled{background:#3c355a;color:#aaa;opacity:1}
+#seekRow button{padding:12px 2px;font-size:.85rem;min-width:0;white-space:nowrap}
+#seekRow{gap:6px!important}
+.ptoast{position:fixed;left:50%;top:18%;z-index:1000;display:flex;align-items:center;gap:14px;background:#1f1a33f2;border:3px solid var(--acc2);border-radius:18px;padding:12px 18px;box-shadow:0 12px 40px #0008,0 0 30px #ffc94d44;transform:translateX(-50%);animation:ptIn 3.2s cubic-bezier(.2,.9,.3,1.3) forwards;width:max-content;max-width:92vw;pointer-events:none}
+.ptoast .pt-star{font-size:2rem;animation:ptSpin 1s ease-out}
+.ptoast .pt-name{font-weight:900;font-size:1.25rem;color:#fff}
+.ptoast .pt-team{display:inline-block;font-size:.75rem;color:#120f1f;border-radius:99px;padding:1px 8px;vertical-align:middle}
+.ptoast .pt-txt{color:var(--acc2);font-weight:700}
+.ptoast .pt-plus{font-size:2rem;font-weight:900;color:var(--ok);animation:ptPlus 1.2s ease-out .2s both}
+.ptoast.big{top:auto;bottom:10%;padding:22px 36px;gap:24px}
+.ptoast.big .pt-star,.ptoast.big .pt-plus{font-size:clamp(3rem,7vw,5rem)}
+.ptoast.big .pt-name{font-size:clamp(2rem,5vw,3.6rem)}
+.ptoast.big .pt-txt{font-size:clamp(1.2rem,3vw,2rem)}
+.ptoast.big .pt-team{font-size:clamp(.9rem,2vw,1.3rem)}
+@keyframes ptIn{0%{opacity:0;transform:translate(-50%,30px) scale(.6)}12%{opacity:1;transform:translate(-50%,0) scale(1.06)}18%{transform:translate(-50%,0) scale(1)}85%{opacity:1;transform:translate(-50%,0) scale(1)}100%{opacity:0;transform:translate(-50%,-20px) scale(.95)}}
+@keyframes ptSpin{from{transform:rotate(-180deg) scale(.2)}to{transform:none}}
+@keyframes ptPlus{from{transform:translateY(20px) scale(.4);opacity:0}to{transform:none;opacity:1}}
+#buzz,#myBuzz{touch-action:manipulation;user-select:none;-webkit-user-select:none}
