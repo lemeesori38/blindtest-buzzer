@@ -104,3 +104,6 @@ label input{margin-top:4px}
 @keyframes ptSpin{from{transform:rotate(-180deg) scale(.2)}to{transform:none}}
 @keyframes ptPlus{from{transform:translateY(20px) scale(.4);opacity:0}to{transform:none;opacity:1}}
 #buzz,#myBuzz{touch-action:manipulation;user-select:none;-webkit-user-select:none}
+.pvrow{display:grid;grid-template-columns:1fr 42px 52px 42px;gap:6px;align-items:center;margin-bottom:10px}.pvrow button{padding:12px 4px;font-size:.92rem}.pvrow b{text-align:center;font-variant-numeric:tabular-nums}
+#pvBox{margin-bottom:10px}#pvBox iframe,#pvBox #pv{display:block;width:100%;height:auto;aspect-ratio:16/9;border:0;border-radius:12px;background:#000;pointer-events:none}#pvBox.tap iframe{pointer-events:auto}
+#pvMsg{text-align:center;color:var(--muted);font-size:.85rem;margin-top:6px}
