@@ -1,12 +1,12 @@
 <!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Écran Blind Test</title><link rel="stylesheet" href="/style.css">
+<title>Blind Test Frère — Écran</title><link rel="stylesheet" href="/style.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script></head>
 <body><span id="net" class="net"></span>
 <div class="tv">
   <div class="player">
     <div id="yt"></div>
     <div class="overlay on" id="start">
-      <h1 style="font-size:2.5rem">📺 Écran du Blind Test</h1>
+      <h1 style="font-size:2.5rem">📺 Blind Test Frère</h1>
       <p class="muted">Clique pour activer le son et la vidéo</p>
       <button class="b-acc" id="startBtn" style="font-size:1.4rem">Activer l'écran</button>
     </div>
@@ -16,6 +16,7 @@
       <div class="who" id="who"></div>
       <div class="count" id="count"></div>
     </div>
+    <div class="overlay" id="paused"><div style="font-size:clamp(3rem,8vw,6rem)">⏸</div><div class="who" id="ptitle" style="font-size:clamp(2rem,5vw,4rem)"></div><div class="muted" id="psub" style="font-size:clamp(1.1rem,2.4vw,2rem);max-width:80%"></div></div>
     <div class="overlay" id="ended" style="justify-content:flex-start;padding:30px;overflow:auto"><div id="reveal" style="width:100%;max-width:800px"></div></div>
     <div class="overlay" id="novideo" style="background:transparent"><p class="muted" id="vmsg" style="font-size:1.4rem">En attente de la vidéo du maître du jeu…</p></div>
   </div>
@@ -26,8 +27,8 @@
       <div class="muted" style="font-size:.85rem;word-break:break-all" id="joinUrl"></div>
     </div>
     <div class="card"><div class="phase" id="phase"></div>
-      <button id="freeze" class="full" style="margin-top:10px">⏸ Pause</button></div>
-    <div class="card" id="foundCard" style="display:none"></div>
+      <button id="freeze" class="full" style="margin-top:10px">⏸ Pause</button>
+      <button id="release" class="full" style="margin-top:10px;display:none"></button></div>
     <div class="card"><b>Joueurs</b><div id="players" style="margin-top:8px"></div></div>
   </div>
 </div>
@@ -39,90 +40,101 @@ const joinUrl = location.origin + '/joueur';
 $('joinUrl').textContent = joinUrl;
 try { new QRCode($('qr'), { text: joinUrl, width: 200, height: 200 }); } catch (e) {}
 
+const sid = 'tv-' + [...crypto.getRandomValues(new Uint8Array(8))].map(x => x.toString(16).padStart(2, '0')).join('');
+const act = d => BT.act({ sid, ...d });
 let yt = null, ytReady = false, activated = false, loadedNonce = null, wasPlaying = false, videoError = false;
+const hello = () => act({ type: 'hello', ready: activated && ytReady, error: videoError });
 function onYouTubeIframeAPIReady() {
   yt = new YT.Player('yt', {
     width: '100%', height: '100%',
     playerVars: { rel: 0, modestbranding: 1, playsinline: 1, controls: 0, disablekb: 1 },
-    events: { onReady: () => { ytReady = true; sync(); }, onError: () => { videoError = true; render(); } },
+    events: { onReady: () => { ytReady = true; hello(); sync(); }, onError: () => { videoError = true; hello(); render(); } },
   });
 }
 $('startBtn').onclick = () => {
   activated = true; $('start').classList.remove('on');
   BT.beep(660, .05); BT.keepAwake();
   try { document.documentElement.requestFullscreen && document.documentElement.requestFullscreen(); } catch (e) {}
-  sync();
+  hello(); sync();
 };
-
-$('freeze').onclick = () => { $('freeze').blur(); BT.act({ type: 'freeze' }); };
-document.addEventListener('keydown', e => { if (e.code === 'Space' && activated) { e.preventDefault(); if (e.repeat) return; BT.act({ type: 'freeze' }); } });
+$('freeze').onclick = () => { $('freeze').blur(); act({ type: 'pause' }); };
+document.addEventListener('keydown', e => { if (e.code === 'Space' && activated) { e.preventDefault(); if (!e.repeat) act({ type: 'pause' }); } });
+let sure = 0;
+$('release').onclick = () => { // deux clics : le rôle ne part jamais tout seul
+  if (Date.now() - sure > 5000) { sure = Date.now(); return render(); }
+  sure = 0; act({ type: 'release' });
+};
 
 function sync() {
   const s = BT.state; if (!s || !ytReady || !activated) return;
-  if (s.video && s.video.nonce !== loadedNonce) {
-    loadedNonce = s.video.nonce; videoError = false; wasPlaying = false;
-    yt.cueVideoById({ videoId: s.video.id, startSeconds: s.video.start || 0 });
+  if (s.video && s.video.nonce !== loadedNonce) { // après un rechargement de la page, reprend là où on en était
+    if (videoError) { videoError = false; hello(); }
+    loadedNonce = s.video.nonce; wasPlaying = s.playing; aim = { t: s.video.t || 0, until: Date.now() + 8000 };
+    yt[s.playing ? 'loadVideoById' : 'cueVideoById']({ videoId: s.video.id, startSeconds: s.video.t || 0 });
+    return;
   }
-  if (!s.video) { if (loadedNonce) { loadedNonce = null; yt.stopVideo(); } return; } // « Tout effacer » coupe la vidéo
+  if (!s.video) { if (loadedNonce) { loadedNonce = null; yt.stopVideo(); } return; }
   const st = yt.getPlayerState ? yt.getPlayerState() : -1;
-  // Vidéo terminée : on ne la relance pas en boucle, seulement sur une nouvelle lecture
-  const replay = !wasPlaying || st !== YT.PlayerState.ENDED;
+  const replay = !wasPlaying || st !== YT.PlayerState.ENDED; // vidéo terminée : pas de relance en boucle
   wasPlaying = s.playing;
   if (s.playing && replay && st !== YT.PlayerState.PLAYING && st !== YT.PlayerState.BUFFERING) yt.playVideo();
-  if (!s.playing && st === YT.PlayerState.PLAYING) yt.pauseVideo();
+  if (!s.playing && (st === YT.PlayerState.PLAYING || st === YT.PlayerState.BUFFERING)) yt.pauseVideo();
 }
 
-const LABEL = { lobby: '⏸ En attente des joueurs', waiting: '🔒 Attente du prochain extrait', open: '🟢 Buzzers ouverts !', answering: '🎤 Réponse en cours', ended: '🏁 Partie terminée' };
-BT.connect('screen', '', s => { sync(); render(); }, {
+const JOKES = ['Le maître du jeu prépare un mauvais coup…', 'Le maître du jeu bidouille les réglages…', 'Profitez-en pour remplir les verres !', 'Le maître du jeu compte sur ses doigts…', 'Interdit de fredonner la réponse !'];
+BT.connect('screen', sid, () => { sync(); render(); }, {
   buzz: () => { BT.beep(990, .35); },
   seek: d => { if (ytReady && yt.getCurrentTime) yt.seekTo(Math.max(0, yt.getCurrentTime() + d.delta), true); },
   verdict: d => {
-    BT.pointToast(d, true);
-    if (d.ok) { BT.beep(1320, .15); if (!d.partial) setTimeout(() => BT.beep(1760, .25), 150); }
-    else BT.beep(180, .5);
-    const p = document.querySelector('.player'); p.classList.remove('flash-ok', 'flash-ko'); void p.offsetWidth;
-    p.classList.add(d.ok ? 'flash-ok' : 'flash-ko');
+    BT.pointToast(d, true); BT.beep(1320, .15); setTimeout(() => BT.beep(1760, .25), 150);
+    const p = document.querySelector('.player'); p.classList.remove('flash-ok'); void p.offsetWidth; p.classList.add('flash-ok');
   },
 });
 
+function label(s) {
+  if (s.phase === 'ended') return '🏁 Partie terminée';
+  if (s.phase === 'setup') return s.master ? '⏸ La partie se prépare' : '👋 On attend du monde';
+  if (s.pause) return '⏸ Pause';
+  if (s.answer) return '🎤 Réponse en cours';
+  return s.round ? (s.round.kind === 'bonus' ? '⭐ Bonus — à vos buzzers !' : '🟢 Buzzers ouverts !') : '🎬 Ça commence…';
+}
 function render() {
   const s = BT.state; if (!s) return;
-  $('phase').textContent = s.frozen ? '⏸ Pause — buzzers bloqués' : (LABEL[s.phase] || s.phase);
-  $('freeze').textContent = s.frozen ? '▶️ Reprendre' : '⏸ Pause';
-  $('freeze').className = 'full' + (s.frozen ? ' b-gold' : '');
-  $('freeze').style.display = s.phase === 'ended' ? 'none' : '';
-  const gnow = BT.gameNow(s);
-  const pill = p => { const cd = Math.ceil((p.cooldownUntil - gnow) / 1000);
-    return `<span class="pill ${p.connected ? '' : 'off'}">${BT.esc(p.name)}${cd > 0 && s.phase !== 'lobby' ? ` ⏳${cd}s` : ''}</span>`; };
-  const teams = s.teams || [];
+  $('phase').textContent = label(s);
+  $('freeze').textContent = s.pause === 'tv' ? '▶️ Reprendre' : '⏸ Pause';
+  $('freeze').className = 'full' + (s.pause === 'tv' ? ' b-gold' : '');
+  $('freeze').style.display = s.phase === 'play' && (!s.pause || s.pause === 'tv') ? '' : 'none';
+  const gone = s.master && s.master.lostAt !== null && BT.now() - s.master.lostAt > s.releaseAfter && s.phase !== 'ended';
+  $('release').style.display = gone ? '' : 'none';
+  if (gone) $('release').textContent = Date.now() - sure < 5000 ? 'Sûr ? Clique encore' : `🎩 ${s.master.name} ne revient pas ? Libérer le rôle`;
+  const pill = p => `<span class="pill ${p.connected ? '' : 'off'}">${s.master && s.master.id === p.id ? '🎩 ' : ''}${BT.esc(p.name)}${p.buzzed && s.phase === 'play' ? ' ✋' : ''}</span>`;
   let list;
   if (!s.players.length) list = '<span class="muted">Personne pour l\'instant</span>';
-  else if (!teams.length) list = s.players.map(pill).join('');
+  else if (!s.teams.length) list = s.players.map(pill).join('');
   else {
     const none = s.players.filter(p => p.team == null);
-    list = teams.map(t => `<div class="tgroup" style="border-color:${t.color}"><div class="tt" style="color:${t.color}">${BT.esc(t.name)}</div>${s.players.filter(p => p.team === t.id).map(pill).join('') || '<span class="muted" style="font-size:.85rem">vide</span>'}</div>`).join('')
-      + (none.length ? `<div class="tgroup" style="border-color:#666"><div class="tt muted">Sans équipe</div>${none.map(pill).join('')}</div>` : '');
+    list = s.teams.map(t => `<div class="tgroup" style="border-color:${t.color}"><div class="tt" style="color:${t.color}">${BT.esc(t.name)}</div>${s.players.filter(p => p.team === t.id).map(pill).join('') || '<span class="muted" style="font-size:.85rem">vide</span>'}</div>`).join('')
+      + (none.length ? `<div class="tgroup" style="border-color:#666"><div class="tt muted">En attente d'une équipe</div>${none.map(pill).join('')}</div>` : '');
   }
   BT.html($('players'), list);
-  const ans = s.phase === 'answering' && s.buzz;
+  $('paused').classList.toggle('on', !!s.pause);
+  if (s.pause) {
+    $('ptitle').textContent = s.pause === 'settings' ? 'Pause du maître du jeu' : s.pause === 'tv' ? 'Pause' : s.master ? 'On a perdu le maître du jeu !' : 'Il faut un maître du jeu';
+    $('psub').textContent = s.pause === 'settings' ? JOKES[s.pauseMsg % JOKES.length] : s.pause === 'tv' ? 'La partie reprend dans un instant.' : s.master ? `La partie reprend dès que ${s.master.name} est reconnecté.` : 'Un joueur peut prendre le rôle depuis son téléphone.';
+  }
+  const ans = !s.pause && s.answer;
   $('answer').classList.toggle('on', !!ans);
   if (ans) {
-    $('who').textContent = s.buzz.name;
-    const bt = BT.teamOf(s, s.buzz.team);
+    $('who').textContent = ans.name;
+    const bt = BT.teamOf(s, ans.team);
     $('tname').style.display = bt ? '' : 'none';
     if (bt) { $('tname').textContent = 'Équipe ' + bt.name; $('tname').style.background = bt.color; }
-    $('count').textContent = s.frozen ? '⏸' : Math.max(0, Math.ceil((s.buzz.until - gnow) / 1000));
-  }
-  const mode = (s.settings && s.settings.mode) || 1;
-  $('foundCard').style.display = mode === 2 && s.phase !== 'ended' && s.phase !== 'lobby' ? '' : 'none';
-  if (mode === 2) {
-    const f = s.found || {};
-    BT.html($('foundCard'), `<div>🎵 Titre : ${f.title ? `<b style="color:var(--ok)">trouvé par ${BT.esc(f.title)}</b>` : '<span class="muted">à trouver</span>'}</div><div style="margin-top:6px">🎤 Artiste : ${f.artist ? `<b style="color:var(--ok)">trouvé par ${BT.esc(f.artist)}</b>` : '<span class="muted">à trouver</span>'}</div>`);
+    $('count').textContent = Math.ceil(BT.answerLeft(s) / 1000);
   }
   $('ended').classList.toggle('on', s.phase === 'ended');
   if (s.phase === 'ended') BT.renderReveal($('reveal'), s);
   $('novideo').classList.toggle('on', activated && (!s.video || videoError));
-  $('vmsg').textContent = videoError && s.video ? '⚠️ YouTube refuse de lire cette vidéo ici. Le maître du jeu doit en choisir une autre.' : 'En attente de la vidéo du maître du jeu…';
+  $('vmsg').textContent = videoError && s.video ? '⚠️ YouTube refuse de lire cette vidéo ici. Le maître du jeu doit en choisir une autre.' : !s.master ? 'Scanne le QR code : le premier peut devenir maître du jeu !' : 'En attente de la vidéo du maître du jeu…';
 }
 let lastShown = -1;
 setInterval(() => {
@@ -135,18 +147,23 @@ setInterval(() => {
   } else lastShown = -1;
 }, 200);
 setInterval(sync, 1000);
+// Le serveur a redémarré ou la connexion est revenue : on se signale à nouveau
+setInterval(() => { const s = BT.state; if (s && activated && ytReady && !s.tv.ready) hello(); }, 3000);
 
-// Envoie la position de la vidéo pour l'aperçu du maître : à chaque changement
-// (pause, reprise, saut), et toutes les 2 s pendant la lecture. Rien en pause.
-let sent = null;
+// Position de la vidéo : l'horloge de référence du jeu. Envoyée à chaque changement
+// (pause, reprise, saut) et toutes les 2 s pendant la lecture.
+let sent = null, aim = null; // aim : position demandée au chargement ; YouTube annonce parfois 0 s avant d'y être
 setInterval(() => {
-  const s = BT.state;
-  if (!s || !s.video || !ytReady || !activated || s.video.nonce !== loadedNonce) { sent = null; return; }
-  const t = yt.getCurrentTime() || 0, playing = yt.getPlayerState() === YT.PlayerState.PLAYING, now = Date.now();
-  const p = { t: Math.max(t, playing ? 0 : (t || s.video.start || 0)), playing, dur: yt.getDuration() || 0, nonce: loadedNonce };
+  const s = BT.state, P = window.YT && YT.PlayerState;
+  if (!s || !s.video || !ytReady || !activated || s.video.nonce !== loadedNonce || s.phase === 'ended') { sent = null; return; }
+  const st = yt.getPlayerState();
+  if (![P.PLAYING, P.PAUSED, P.BUFFERING, P.ENDED].includes(st)) return;
+  const now = Date.now(), p = { t: yt.getCurrentTime() || 0, playing: st === P.PLAYING, ended: st === P.ENDED, nonce: loadedNonce };
+  if (aim && Math.abs(p.t - aim.t) > 4 && now < aim.until) return;
+  aim = null;
   const expected = sent && sent.t + (sent.playing ? (now - sent.at) / 1000 : 0);
-  if (sent && sent.nonce === p.nonce && sent.playing === playing && sent.dur === p.dur && Math.abs(expected - p.t) < .5 && (!playing || now - sent.at < 2000)) return;
+  if (sent && sent.nonce === p.nonce && sent.playing === p.playing && sent.ended === p.ended && Math.abs(expected - p.t) < .4 && (!p.playing || now - sent.at < 2000)) return;
   sent = { ...p, at: now };
-  BT.act({ type: 'pos', ...p });
-}, 250);
+  act({ type: 'pos', ...p });
+}, 100);
 </script></body></html>
