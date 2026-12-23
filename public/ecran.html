@@ -135,4 +135,18 @@ setInterval(() => {
   } else lastShown = -1;
 }, 200);
 setInterval(sync, 1000);
+
+// Envoie la position de la vidéo pour l'aperçu du maître : à chaque changement
+// (pause, reprise, saut), et toutes les 2 s pendant la lecture. Rien en pause.
+let sent = null;
+setInterval(() => {
+  const s = BT.state;
+  if (!s || !s.video || !ytReady || !activated || s.video.nonce !== loadedNonce) { sent = null; return; }
+  const t = yt.getCurrentTime() || 0, playing = yt.getPlayerState() === YT.PlayerState.PLAYING, now = Date.now();
+  const p = { t: Math.max(t, playing ? 0 : (t || s.video.start || 0)), playing, dur: yt.getDuration() || 0, nonce: loadedNonce };
+  const expected = sent && sent.t + (sent.playing ? (now - sent.at) / 1000 : 0);
+  if (sent && sent.nonce === p.nonce && sent.playing === playing && sent.dur === p.dur && Math.abs(expected - p.t) < .5 && (!playing || now - sent.at < 2000)) return;
+  sent = { ...p, at: now };
+  BT.act({ type: 'pos', ...p });
+}, 250);
 </script></body></html>
