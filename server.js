@@ -4,6 +4,8 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const zlib = require('zlib');
+const crypto = require('crypto');
 
 const PORT = process.env.PORT || 3000;
 // Réglables par le maître du jeu (valeurs par défaut)
@@ -11,7 +13,6 @@ const settings = { answerMs: 13000, cooldownMs: 40000, mode: 1, teams: 0, assign
 // teams : 0 = chacun pour soi, 2 à 4 = nombre d'équipes ; assign : master | choose | random
 const TEAM_COLORS = ['#ff4d5e', '#4d9dff', '#2fd18b', '#ffc94d']; // mode 1 = une réponse, 2 = titre + artiste
 const PARTS = () => settings.mode === 2 ? ['title', 'artist'] : ['one'];
-const LABELS = { one: 'la réponse', title: 'le titre', artist: "l'artiste" };
 const REVEAL_STEP_MS = 3000; // délai entre chaque rang lors du classement
 
 // ---------- État du jeu ----------
@@ -19,7 +20,7 @@ let game;
 function newGame() {
   game = {
     phase: 'lobby',          // lobby | waiting | open | answering | ended
-    players: {},             // id -> {id,name,score,cooldownUntil,lastSeen}
+    players: Object.create(null), // id -> {id,name,score,cooldownUntil,lastSeen}
     buzz: null,              // {id,name,at,until} pendant la phase answering
     pending: null,           // dernier buzz pas encore jugé {id,name}
     video: null,             // {id,start,nonce}
@@ -41,12 +42,15 @@ let answerTimer = null;
 // ---------- Connexions temps réel (Server-Sent Events) ----------
 const clients = new Set(); // {res, role, pid}
 
-function publicState(client) {
+// État commun à tous les écrans : calculé une seule fois par diffusion
+function commonState() {
   const now = Date.now();
+  const online = new Set([...clients].map(c => c.pid));
   const players = Object.values(game.players).map(p => ({
     id: p.id,
     name: p.name,
-    connected: [...clients].some(c => c.pid === p.id),
+    connected: online.has(p.id),
+    ping: p.ping == null ? null : p.ping,
     cooldownUntil: p.cooldownUntil,
     team: p.team,
   }));
@@ -71,13 +75,17 @@ function publicState(client) {
     mvp: game.phase === 'ended' ? game.mvp : null,
     // Les points restent cachés jusqu'à la fin de la partie
     ranking: game.phase === 'ended' ? game.ranking : null,
-    you: client.pid && game.players[client.pid] ? { id: client.pid, name: game.players[client.pid].name } : null,
   };
 }
+function personal(client) {
+  return JSON.stringify(client.pid && game.players[client.pid] ? { id: client.pid, name: game.players[client.pid].name } : null);
+}
+const stateMessage = (base, client) => `data: ${base.slice(0, -1)},"you":${personal(client)}}\n\n`;
 
 function broadcast() {
+  const base = JSON.stringify(commonState());
   for (const c of clients) {
-    try { c.res.write(`data: ${JSON.stringify(publicState(c))}\n\n`); } catch (e) {}
+    try { c.res.write(stateMessage(base, c)); } catch (e) {}
   }
 }
 
@@ -87,9 +95,13 @@ function sendEvent(name, data) {
   }
 }
 
+// Toutes les 5 s : latences des joueurs (quelques octets). Sert aussi de battement
+// de cœur, pour que les téléphones détectent une connexion morte.
 setInterval(() => {
-  for (const c of clients) { try { c.res.write(': ping\n\n'); } catch (e) {} }
-}, 15000);
+  const pings = {};
+  for (const p of Object.values(game.players)) if (p.ping != null) pings[p.id] = p.ping;
+  sendEvent('pings', pings);
+}, 5000);
 
 // ---------- Équipes ----------
 function teamList() {
@@ -160,22 +172,22 @@ function award(id, parts, now) {
   const answering = game.phase === 'answering' && game.buzz;
   if (done) {
     // Tout est trouvé : pas de pénalité, vidéo qui continue, buzzers fermés
+    unfreeze(now);
     for (const m of mates(p)) m.cooldownUntil = 0;
     clearAnswerTimer();
-    game.frozen = false; game.pausedAt = null;
     game.pending = null; game.buzz = null;
     game.phase = 'waiting';
     game.playing = true;
   } else if (!answering || game.buzz.id === id) {
     // Une partie reste à trouver : le joueur garde sa pénalité, les autres peuvent buzzer
     if (game.pending && game.pending.id === id) game.pending = null;
+    unfreeze(now);
     clearAnswerTimer();
-    game.frozen = false; game.pausedAt = null;
     game.buzz = null;
     game.phase = 'open';
     game.playing = true;
   }
-  sendEvent('verdict', { ok: true, partial: !done });
+  sendEvent('verdict', { ok: true, partial: !done, id: p.id, name: p.name, pts: parts.length, parts, team: inTeams() ? p.team : null });
   broadcast();
   return { ok: true };
 }
@@ -196,8 +208,11 @@ function handleAction(a) {
   const now = Date.now();
   switch (a.type) {
     case 'join': {
-      const name = String(a.name || '').trim().slice(0, 20);
+      let name = String(a.name || '').trim().slice(0, 20);
       if (!name || !a.pid) return { error: 'Pseudo manquant' };
+      // Deux joueurs avec le même pseudo : « Marc » puis « Marc 2 »
+      const taken = n => Object.values(game.players).some(x => x.id !== a.pid && x.name.toLowerCase() === n.toLowerCase());
+      if (taken(name)) { const base = name.slice(0, 17); let i = 2; while (taken(`${base} ${i}`)) i++; name = `${base} ${i}`; }
       const p = game.players[a.pid];
       if (p) p.name = name;
       else {
@@ -221,7 +236,7 @@ function handleAction(a) {
       for (const m of mates(p)) m.cooldownUntil = now + settings.cooldownMs; // pénalité pour toute l'équipe
       startAnswerTimer(settings.answerMs);
       if (!game.history.some(h => h.id === p.id)) game.history.push({ id: p.id, name: p.name, team: inTeams() ? p.team : null, wrong: false });
-      sendEvent('buzz', { name: p.name });
+      sendEvent('buzz', { id: p.id, name: p.name });
       break;
     }
     case 'valid': {
@@ -230,8 +245,8 @@ function handleAction(a) {
     }
     case 'stop': { // fin du décompte sans juger : pénalité gardée, les autres peuvent buzzer
       if (game.phase !== 'answering') return { error: 'Personne ne répond' };
+      unfreeze(now);
       clearAnswerTimer();
-      game.frozen = false; game.pausedAt = null;
       game.phase = 'open';
       game.buzz = null;
       game.playing = true;
@@ -327,7 +342,17 @@ function handleAction(a) {
       game.playing = false;
       break;
     }
-    case 'kick': delete game.players[a.id]; break;
+    case 'kick': {
+      delete game.players[a.id];
+      game.history = game.history.filter(h => h.id !== a.id);
+      if (game.pending && game.pending.id === a.id) game.pending = null;
+      if (game.buzz && game.buzz.id === a.id) { // il était en train de répondre : on rend la main aux autres
+        unfreeze(now);
+        clearAnswerTimer();
+        game.buzz = null; game.phase = 'open'; game.playing = true;
+      }
+      break;
+    }
     case 'end': {
       clearAnswerTimer();
       game.buzz = null;
@@ -376,9 +401,25 @@ const PUBLIC = path.join(__dirname, 'public');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' };
 const ROUTES = { '/': 'index.html', '/ecran': 'ecran.html', '/maitre': 'maitre.html', '/joueur': 'joueur.html' };
 
+// Fichiers chargés une fois en mémoire, compressés, avec empreinte (304 si inchangé)
+const FILES = new Map();
+for (const f of fs.readdirSync(PUBLIC)) {
+  const data = fs.readFileSync(path.join(PUBLIC, f));
+  FILES.set(f, { data, gz: zlib.gzipSync(data), etag: `W/"${crypto.createHash('sha1').update(data).digest('hex').slice(0, 16)}"`, type: TYPES[path.extname(f)] || 'application/octet-stream' });
+}
+
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://x');
-  console.log(new Date().toISOString(), req.method, req.url);
+  let url;
+  // Une adresse mal formée (robots) ne doit pas faire tomber la partie
+  try { url = new URL(req.url, 'http://x'); } catch (e) { res.writeHead(400); return res.end(); }
+
+  if (url.pathname === '/ping') { // mesure de latence : réponse minuscule, aucun calcul
+    const p = game.players[url.searchParams.get('pid')];
+    const ms = Number(url.searchParams.get('ms'));
+    if (p && ms >= 0 && ms < 60000) p.ping = Math.round(ms);
+    res.writeHead(204, { 'Cache-Control': 'no-store' });
+    return res.end();
+  }
 
   if (url.pathname === '/events') {
     res.writeHead(200, {
@@ -390,9 +431,13 @@ const server = http.createServer((req, res) => {
     res.write('retry: 1500\n\n');
     const client = { res, role: url.searchParams.get('role'), pid: url.searchParams.get('pid') };
     clients.add(client);
-    res.write(`data: ${JSON.stringify(publicState(client))}\n\n`);
-    broadcast();
-    req.on('close', () => { clients.delete(client); broadcast(); });
+    broadcast(); // envoie aussi l'état au nouveau venu
+    req.on('close', () => {
+      clients.delete(client);
+      const p = game.players[client.pid];
+      if (p && ![...clients].some(c => c.pid === client.pid)) p.ping = null;
+      broadcast();
+    });
     return;
   }
 
@@ -408,15 +453,19 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  const file = ROUTES[url.pathname] || url.pathname.slice(1);
-  const full = path.join(PUBLIC, path.normalize(file));
-  if (!full.startsWith(PUBLIC)) { res.writeHead(403); return res.end(); }
-  fs.readFile(full, (err, data) => {
-    if (err) { res.writeHead(404); return res.end('Introuvable'); }
-    res.writeHead(200, { 'Content-Type': TYPES[path.extname(full)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
-    res.end(data);
-  });
+  const f = FILES.get(ROUTES[url.pathname] || url.pathname.slice(1));
+  if (!f) { res.writeHead(404); return res.end('Introuvable'); }
+  const head = { 'Content-Type': f.type, 'Cache-Control': 'no-cache', 'ETag': f.etag, 'Vary': 'Accept-Encoding' };
+  if (req.headers['if-none-match'] === f.etag) { res.writeHead(304, head); return res.end(); }
+  const gz = /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+  if (gz) head['Content-Encoding'] = 'gzip';
+  res.writeHead(200, head);
+  res.end(gz ? f.gz : f.data);
 });
+
+// Garde les connexions ouvertes plus longtemps que le proxy de l'hébergeur (évite des erreurs 502)
+server.keepAliveTimeout = 120000;
+server.headersTimeout = 125000;
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`\n🎵 Blind Test Buzzer lancé sur le port ${PORT}`);
