@@ -1,124 +1,95 @@
-<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>Buzzer</title><link rel="stylesheet" href="/style.css"></head>
-<body><span id="net" class="net"></span><span id="pingbox" class="pingbox"></span>
-<div class="wrap">
-  <div id="join" class="card">
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Blind Test Frère</title><link rel="stylesheet" href="/style.css"></head>
+<body class="phone"><span id="net" class="net"></span><span id="pingbox" class="pingbox"></span>
+
+<div id="join" class="wrap" style="display:none">
+  <div class="card" id="roles" style="display:none">
     <h1>🎵 Rejoindre la partie</h1>
+    <p class="muted">Tu veux être…</p>
+    <button id="asPlayer" class="b-acc full rolebtn">🔴 Joueur</button>
+    <button id="asMaster" class="b-gold full rolebtn">🎩 Maître du jeu</button>
+    <p class="muted small">Le maître du jeu joue comme les autres. Il lance la partie et désigne les gagnants depuis son téléphone.</p>
+  </div>
+  <div class="card" id="naming" style="display:none">
+    <h1 id="nameTitle"></h1>
     <p class="muted">Entre ton pseudo</p>
-    <input id="name" maxlength="20" placeholder="Ton pseudo" autocomplete="off">
+    <input id="name" maxlength="20" placeholder="Ton pseudo" autocomplete="off" enterkeyhint="go">
     <button id="go" class="b-acc full" style="margin-top:12px">C'est parti</button>
+    <button id="back" class="full" style="margin-top:8px">Retour</button>
   </div>
-  <div id="game" style="display:none">
-    <div class="big" id="me"></div>
-    <div style="text-align:center" id="tbadge"></div>
-    <div id="tchoose" class="card" style="display:none"><b>Choisis ton équipe</b><div class="tpick" id="tpick"></div></div>
-    <div class="big muted" id="msg" style="min-height:2.2em;margin-top:8px"></div>
-    <button id="buzz" class="buzzer" disabled>BUZZ</button>
-    <div id="info" style="text-align:center"></div>
-  </div>
-  <div id="end" style="display:none"></div>
 </div>
-<script src="/common.js"></script>
-<script>
-const pid = BT.pid();
-const $ = id => document.getElementById(id);
-let joined = false, myName = '';
-try { $('name').value = localStorage.getItem('bt_name') || ''; } catch (e) {}
 
-$('go').onclick = async () => {
-  const name = $('name').value.trim();
-  if (!name) return $('name').focus();
-  const r = await BT.act({ type: 'join', pid, name });
-  if (r.error) return alert(r.error);
-  try { localStorage.setItem('bt_name', name); } catch (e) {}
-  myName = name; joined = true;
-  BT.keepAwake(); BT.beep(660, .05);
-  render();
-};
+<div id="lobby" class="wrap" style="display:none">
+  <div class="big" id="lname" style="margin-top:28px"></div>
+  <div class="card" style="text-align:center"><b id="lmsg"></b><div class="muted small" id="lsub" style="margin-top:6px"></div>
+    <button id="claim" class="b-gold full" style="margin-top:12px;display:none">🎩 Devenir maître du jeu</button></div>
+  <div class="card"><b>Joueurs</b><div id="lplayers" style="margin-top:8px"></div></div>
+</div>
 
-let holdMsg = '', holdUntil = 0;
-// pointerdown : réagit dès que le doigt touche, sans attendre qu'il se relève
-$('buzz').onpointerdown = async () => {
-  if ($('buzz').disabled) return;
-  $('buzz').disabled = true;
-  if (navigator.vibrate) navigator.vibrate(80);
-  const r = await BT.act({ type: 'buzz', pid });
-  if (r.error) { holdMsg = r.error === 'Buzzers fermés' ? 'Trop tard 😅' : r.error; holdUntil = Date.now() + 1500; render(); }
-};
+<div id="play" style="display:none">
+  <div class="phead"><span id="me"></span><span id="tbadge"></span></div>
+  <div class="gmrow" id="gmrow">
+    <button id="bNew" class="b-blue"><span>Nouveau</span><small id="newSub"></small></button>
+    <button id="bBonus" aria-pressed="false"><span>Bonus</span><small id="bonusSub"></small></button>
+    <div id="dur"><b></b><small></small></div>
+    <button id="bSet" aria-label="Réglages">⚙️<small>Réglages</small></button>
+  </div>
+  <div class="bar" id="sbar" role="progressbar" aria-label="Avancement de l'extrait"><i></i></div>
+  <div class="bzone"><button id="buzz" class="buzzer" disabled></button></div>
+  <div class="bar" id="abar" role="progressbar" aria-label="Temps pour répondre"><i></i></div>
+  <div class="slot">
+    <button id="done" class="b-gold full" disabled>✋ J'ai répondu</button>
+    <div id="winbox"><div class="muted small" id="wintitle"></div><div id="wins"></div></div>
+  </div>
+</div>
 
-BT.startPing(pid, $('pingbox'));
-BT.connect('player', pid, s => {
-  // Reconnexion automatique si le joueur existe déjà sur le serveur
-  if (!joined && s.you) { joined = true; BT.keepAwake(); }
-  if (s.you) myName = s.you.name;
-  if (joined && !s.you && s.phase !== 'ended') { joined = false; } // retiré par le maître
-  render();
-}, {
-  verdict: d => { BT.pointToast(d); if (d.ok && d.id === pid && navigator.vibrate) navigator.vibrate([60, 40, 60, 40, 200]); },
-  buzz: d => { if (d.id === pid) { BT.beep(990, .3); if (navigator.vibrate) navigator.vibrate([200, 80, 200]); } }
-});
+<div id="set" style="display:none">
+  <div class="sethead"><h1 id="setTitle">⚙️ Réglages</h1><button id="closeSet" class="b-ok">▶️ Reprendre</button></div>
+  <div class="wrap">
+    <div class="card" id="cTransfer"><b>🎩 Maître du jeu</b><p class="muted small">Donner le rôle à un autre joueur connecté :</p>
+      <div class="hrow2"><select id="toSel" aria-label="Nouveau maître du jeu"></select><button id="toBtn">Transférer</button></div></div>
 
-$('tpick').onclick = async e => {
-  const b = e.target.closest('[data-t]'); if (!b) return;
-  const r = await BT.act({ type: 'setTeam', pid, team: +b.dataset.t }); if (r.error) alert(r.error);
-};
-let tkey = '';
-function renderTeam(s, me) {
-  const t = me ? BT.teamOf(s, me.team) : null;
-  BT.html($('tbadge'), t ? `<span class="teambadge" style="background:${t.color}">Équipe ${BT.esc(t.name)}</span>`
-    : (s.teams && s.teams.length ? '<span class="muted">Pas encore d\'équipe</span>' : ''));
-  const b = $('buzz');
-  b.style.background = t ? `radial-gradient(circle at 35% 30%,#fff8,${t.color} 55%,${t.color})` : '';
-  b.style.boxShadow = t ? `0 12px 0 #0006,0 18px 40px ${t.color}55` : '';
-  if (b.disabled) { b.style.background = ''; b.style.boxShadow = ''; }
-  const canChoose = s.teams && s.teams.length && s.settings.assign === 'choose';
-  $('tchoose').style.display = canChoose && (s.phase === 'lobby' || !t) ? 'block' : 'none';
-  const k = JSON.stringify([s.teams, me && me.team]);
-  if (canChoose && k !== tkey) {
-    tkey = k;
-    $('tpick').innerHTML = s.teams.map(x => `<button data-t="${x.id}" class="${me && me.team === x.id ? 'sel' : ''}" style="background:${x.color};color:#120f1f">${BT.esc(x.name)}</button>`).join('');
-  }
-}
-function render() {
-  const s = BT.state; if (!s) return;
-  if (s.phase === 'ended') {
-    $('join').style.display = 'none'; $('game').style.display = 'none'; $('end').style.display = 'block';
-    return;
-  }
-  $('end').style.display = 'none';
-  $('join').style.display = joined ? 'none' : 'block';
-  $('game').style.display = joined ? 'block' : 'none';
-  if (!joined) return;
-  $('me').textContent = myName;
-  const me = s.players.find(p => p.id === pid);
-  const gnow = BT.gameNow(s);
-  const cd = me ? me.cooldownUntil - gnow : 0;
-  const b = $('buzz'), msg = $('msg'), info = $('info');
-  let infoHtml = '';
-  if (s.frozen) {
-    b.disabled = true; b.textContent = '⏸';
-    msg.textContent = cd > 0 ? `⏸ Pause (temps mort : ${Math.ceil(cd / 1000)}s)` : '⏸ Pause — buzzers bloqués';
-  } else if (s.phase === 'answering' && s.buzz) {
-    const left = Math.max(0, Math.ceil((s.buzz.until - gnow) / 1000));
-    b.disabled = true; b.textContent = left;
-    if (s.buzz.id === pid) { msg.innerHTML = '<span style="color:var(--acc2)">🎤 À toi de répondre !</span>'; }
-    else { const bt = BT.teamOf(s, s.buzz.team); msg.textContent = `${s.buzz.name}${bt ? ' (' + bt.name + ')' : ''} répond…`; }
-  } else if (s.phase === 'open') {
-    if (cd > 0) { b.disabled = true; b.textContent = Math.ceil(cd / 1000) + 's'; msg.textContent = '⏳ Temps mort'; }
-    else { b.disabled = false; b.textContent = 'BUZZ'; msg.textContent = '🎶 Buzzers ouverts !'; }
-  } else {
-    b.disabled = true; b.textContent = 'BUZZ';
-    msg.textContent = s.phase === 'lobby' ? 'En attente du début de partie…' : 'Attends le prochain extrait…';
-    if (s.phase === 'lobby') infoHtml = s.players.map(p => `<span class="pill ${p.connected ? '' : 'off'}">${BT.teamTag(s, p.team)}${BT.esc(p.name)}</span>`).join('');
-  }
-  BT.html(info, infoHtml);
-  if (Date.now() < holdUntil && s.phase !== 'open') msg.textContent = holdMsg;
-  renderTeam(s, me);
-}
-setInterval(() => {
-  render();
-  const s = BT.state;
-  if (s && s.phase === 'ended') BT.renderReveal($('end'), s);
-}, 200);
-$('name').addEventListener('keydown', e => { if (e.key === 'Enter') $('go').click(); });
-</script></body></html>
+    <div class="card" id="cVideo"><b>📺 Vidéo YouTube</b>
+      <input id="url" placeholder="Colle le lien du blind test" style="margin-top:8px" autocomplete="off" inputmode="url">
+      <button id="send" class="b-blue full" style="margin-top:8px">Envoyer sur la télé</button>
+      <div class="small" id="vstate" style="margin-top:8px"></div></div>
+
+    <div class="card" id="cWait" style="display:none"><b>👋 Joueurs en attente d'une équipe</b><div id="waiting"></div></div>
+
+    <div class="card" id="cFix" style="display:none"><b>🏆 Gagnants des extraits</b><p class="muted small">Touche le bon nom pour corriger. Les points sont recalculés tout seuls.</p><div id="fix"></div></div>
+
+    <div class="card" id="cMode"><b>👥 Mode de jeu</b>
+      <div class="seg" id="segTeams" style="grid-template-columns:1.4fr 1fr 1fr 1fr"><button data-v="0">Chacun pour soi</button><button data-v="2">2 équipes</button><button data-v="3">3 équipes</button><button data-v="4">4 équipes</button></div>
+      <div id="teamSetup">
+        <div class="seg" id="segAssign" style="grid-template-columns:1fr 1fr"><button data-v="manual">Manuelle</button><button data-v="random">Aléatoire</button></div>
+        <button id="shuffle" class="b-gold full" style="margin-top:8px">🎲 Relancer le tirage</button>
+      </div>
+      <div id="tnames" class="grid2" style="margin-top:10px"></div></div>
+
+    <div class="card" id="cPlayers"><b id="pcount">Joueurs</b><div id="plist"></div></div>
+
+    <div class="card" id="cRules"><b>🔔 Règles</b>
+      <div class="grid3" style="margin-top:8px"><label class="small muted">Réponse (s)<input id="sAnswer" type="number" inputmode="numeric" min="3" max="120"></label>
+      <label class="small muted">Juste (pts)<input id="sGood" type="number" min="0" max="20"></label>
+      <label class="small muted">Faux (pts)<input id="sBad" type="number" min="-20" max="20"></label></div>
+      <p class="muted small">Un buzz par joueur et par extrait. « Faux » s'applique à ceux qui ont buzzé sans être choisis. Si tu ne choisis rien, personne n'a de points. Les nouveaux points comptent à partir de l'extrait suivant.</p>
+      <button id="perTeam" class="full toggle" aria-pressed="false"></button></div>
+
+    <div class="card" id="cSeek" style="display:none"><b>⏩ Avancer dans la vidéo</b>
+      <div class="seg" id="seekRow" style="grid-template-columns:repeat(4,1fr)"><button data-v="-60">−60 s</button><button data-v="-15">−15 s</button><button data-v="15">+15 s</button><button data-v="60">+60 s</button></div>
+      <p class="muted small">Après un saut, appuie sur « Nouveau » au prochain début d'extrait pour recaler la barre.</p>
+      <button id="recal" class="full">⏱ Remettre à zéro la durée des extraits</button></div>
+
+    <div id="cEnd"><button id="endBtn" class="b-ko full" style="margin:6px 0">🏁 Terminer la partie</button></div>
+    <div id="cWipe"><button id="wipe" class="full" style="margin:6px 0">🗑 Tout effacer</button></div>
+  </div>
+  <div class="setfoot" id="cLaunch"><button id="launch" class="b-ok full">🚀 Lancer la partie</button></div>
+</div>
+
+<div id="end" class="endview" style="display:none"><div id="reveal"></div>
+  <div id="endgm" class="wrap" style="display:none"><button id="replay" class="b-ok full">🔁 Rejouer (mêmes joueurs)</button><button id="fixEnd" class="full" style="margin-top:8px">🏆 Corriger un gagnant</button></div>
+  <div class="wrap"><button id="claimEnd" class="b-gold full" style="display:none">🎩 Devenir maître du jeu</button></div></div>
+
+<div id="modal" style="display:none"><div class="card"><p id="mtext"></p><div class="grid2"><button id="mno">Annuler</button><button id="myes" class="b-acc"></button></div></div></div>
+<div id="toast" role="status"></div>
+<script src="/common.js"></script><script src="/joueur.js"></script></body></html>
